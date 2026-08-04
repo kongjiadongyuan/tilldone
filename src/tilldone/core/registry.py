@@ -49,7 +49,27 @@ class ToolRegistry:
         async def _todo(call: ToolCall) -> ToolResult:
             name = call.arguments.get("name")
             if name not in declared_todos:
-                return ToolResult(content=f"unknown todo: {name!r}", is_error=True)
+                # A bare "unknown todo" gives the model nothing to correct with, so it
+                # guesses again and burns rounds until the cap. Name the declared todos,
+                # and if the guess looks like an attempt to submit the result (e.g.
+                # "return:verdict" when `return` is the tool that takes it), say where
+                # the result actually goes. Observed with two different Claude-family
+                # backends: both walked every declared todo, produced a complete verdict,
+                # then delivered it as a todo note and never called `return`.
+                declared = ", ".join(sorted(declared_todos)) or "(none declared)"
+                hint = f"unknown todo: {name!r}; declared todos are: {declared}"
+                if declared_returns and isinstance(name, str):
+                    lowered = name.lower()
+                    if any(
+                        lowered == r or lowered.startswith(f"{r}:") or lowered.endswith(f":{r}")
+                        for r in ("return", *(k.lower() for k in declared_returns))
+                    ):
+                        expected = ", ".join(sorted(declared_returns))
+                        hint += (
+                            f". Return values are not todos: call the 'return' tool with "
+                            f"{expected} instead of passing the result as a todo note"
+                        )
+                return ToolResult(content=hint, is_error=True)
             self.state.todos_done[name] = call.arguments.get("note", "")
             return ToolResult(content=f"todo done: {name}")
 

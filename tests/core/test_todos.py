@@ -51,3 +51,47 @@ async def test_finish_without_todos_is_insufficient(tmp_path):
     with pytest.raises(MaxRoundsExceeded):
         await run_task(contract, backend, prompt="go", cwd=tmp_path,
                        policy=CorePolicy(max_rounds=2))
+
+
+async def test_unknown_todo_names_the_declared_todos():
+    """A rejected todo must tell the model what the declared names are.
+
+    A bare "unknown todo: 'x'" leaves nothing to correct with, so a model that guessed
+    once guesses again and burns rounds until the cap. Observed in production with two
+    Claude-family backends: both walked every declared todo, produced a complete verdict,
+    then tried to deliver it as a todo and never called `return`.
+    """
+    from tilldone.core.contract import ContractState, ReturnExpectation
+    from tilldone.core.registry import ToolRegistry
+    from tilldone.core.tools import ToolCall
+
+    contract = CompletionContract(
+        outputs=(),
+        returns=(ReturnExpectation("verdict", "json", True),),
+        todos=(TodoExpectation("t1_scope"), TodoExpectation("t7_verdict")),
+        require_finish=True,
+    )
+
+    async def invoke(name: str):
+        registry = ToolRegistry(ContractState(), contract)
+        registry.add_contract_tools()
+        return await registry.invoke(
+            ToolCall(call_id="c", name="todo", arguments={"name": name}, raw_name="todo")
+        )
+
+    declared = await invoke("t7_verdict")
+    assert not declared.is_error, declared.content
+
+    unrelated = await invoke("bogus")
+    assert unrelated.is_error
+    assert "t1_scope" in unrelated.content and "t7_verdict" in unrelated.content
+    # An unrelated guess gets the declared list, not return-tool advice.
+    assert "'return' tool" not in unrelated.content
+
+    # A guess that looks like an attempt to submit the result gets pointed at `return`,
+    # because listing todos alone does not tell the model where the verdict goes.
+    for guess in ("return:verdict", "verdict", "RETURN"):
+        looks_like_return = await invoke(guess)
+        assert looks_like_return.is_error
+        assert "'return' tool" in looks_like_return.content, guess
+        assert "verdict" in looks_like_return.content

@@ -95,3 +95,29 @@ async def test_unknown_todo_names_the_declared_todos():
         assert looks_like_return.is_error
         assert "'return' tool" in looks_like_return.content, guess
         assert "verdict" in looks_like_return.content
+
+
+def test_continue_prompt_names_the_tool_for_each_missing_item():
+    """The continue prompt must not hand the model raw namespaced strings.
+
+    `evaluate()` reports unmet requirements as `return:verdict` / `todo:t1_scope` /
+    `finish`. Those two namespaces are shaped identically, so a model that sees
+    "Still missing: return:verdict" reasonably reads it as a todo name and calls
+    `todo(name="return:verdict")` — delivering the result as a todo note and never
+    calling `return`. Two Claude-family backends did exactly that, each looping to the
+    round cap. The wire format stays; the prompt must say which tool satisfies each item.
+    """
+    from tilldone.core.loop import _continue_prompt, _describe_missing
+
+    assert "`return` tool" in _describe_missing("return:verdict")
+    assert "verdict" in _describe_missing("return:verdict")
+    assert "`todo` tool" in _describe_missing("todo:t1_scope")
+    assert "`finish`" in _describe_missing("finish")
+    # Unknown shapes pass through untouched rather than being mangled.
+    assert _describe_missing("something-else") == "something-else"
+
+    prompt = _continue_prompt("TASK", ["return:verdict", "todo:t1_scope", "finish"])
+    assert "TASK" in prompt
+    # The bare namespaced form must not survive into the prompt.
+    assert "return:verdict" not in prompt
+    assert "Return values are not todos" in prompt

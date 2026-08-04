@@ -108,6 +108,35 @@ async def run_task(contract: CompletionContract, backend: Backend, *,
     raise MaxRoundsExceeded(f"unsatisfied after {policy.max_rounds} rounds: {missing}")
 
 
+def _describe_missing(item: str) -> str:
+    """Turn one `evaluate()` item into an instruction naming the tool that satisfies it.
+
+    `evaluate()` encodes unmet requirements with a namespace prefix — `return:verdict`,
+    `todo:t1_scope`, `output:report.md`, `finish`. Feeding those raw strings to a model is
+    a trap: `return:verdict` is shaped exactly like `todo:t1_scope`, so a model reasonably
+    reads it as a todo name and calls `todo(name="return:verdict")` — delivering the result
+    as a todo note and never calling `return`. Observed in production with two different
+    Claude-family backends, each looping until the round cap.
+
+    So the wire format stays (callers and MaxRoundsExceeded still see the namespaced list)
+    while the prompt says which tool to call.
+    """
+    kind, _, name = item.partition(":")
+    if kind == "return" and name:
+        return f"the {name!r} return value — submit it with the `return` tool"
+    if kind == "todo" and name:
+        return f"todo {name!r} — mark it with the `todo` tool"
+    if kind == "output" and name:
+        return f"output file {name!r} — write it to disk"
+    if item == "finish":
+        return "the final `finish` call"
+    return item
+
+
 def _continue_prompt(original: str, missing: list[str]) -> str:
-    return (f"{original}\n\n[continue] Still missing: {', '.join(missing)}. "
-            "Complete only the missing items.")
+    described = "; ".join(_describe_missing(item) for item in missing)
+    return (
+        f"{original}\n\n[continue] Still missing: {described}. "
+        "Complete only the missing items. Return values are not todos — a return value is "
+        "only recorded when submitted through the `return` tool."
+    )
